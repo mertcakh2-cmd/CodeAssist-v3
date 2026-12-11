@@ -1,56 +1,91 @@
 
-name: CodeAssist v3 APK Builder
+name: CodeAssist v3 APK Build
 
 on:
   workflow_dispatch:
   push:
-    branches: [main, master]
+    branches:
+      - main
+      - master
 
 permissions:
   contents: read
 
 concurrency:
-  group: codeassist-build-${{ github.ref }}
+  group: codeassist-apk-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
   build:
-    name: Build CodeAssist Android APK
+    name: Generate Android Project and Build APK
     runs-on: ubuntu-latest
     timeout-minutes: 90
 
     steps:
+      # 1. Download repository
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Setup JDK 17
+      # 2. Java environment
+      - name: Setup Java 17
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
 
-      # IMPORTANT: v4 no longer requests the removed "tools" package.
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v4
-        with:
-          packages: platform-tools
-
-      - name: Install Android SDK Components
+      # 3. Configure Gradle BEFORE running Gradle
+      - name: Configure Gradle 8.9
         run: |
-          yes | sdkmanager --licenses || true
+          mkdir -p gradle/wrapper
 
-          sdkmanager --install \
+          cat > gradle/wrapper/gradle-wrapper.properties <<'EOF'
+          distributionBase=GRADLE_USER_HOME
+          distributionPath=wrapper/dists
+          distributionUrl=https\://services.gradle.org/distributions/gradle-8.9-bin.zip
+          networkTimeout=10000
+          validateDistributionUrl=true
+          zipStoreBase=GRADLE_USER_HOME
+          zipStorePath=wrapper/dists
+          EOF
+
+          chmod +x gradlew
+
+          echo "Gradle wrapper configured:"
+          cat gradle/wrapper/gradle-wrapper.properties
+
+      # 4. Android SDK (no deprecated tools package)
+      - name: Configure Android SDK
+        run: |
+          echo "ANDROID_HOME=$ANDROID_HOME"
+
+          SDKMANAGER="$(find "$ANDROID_HOME/cmdline-tools" \
+            -name sdkmanager -type f | head -n 1)"
+
+          if [ -z "$SDKMANAGER" ]; then
+            echo "::error::sdkmanager not found"
+            exit 1
+          fi
+
+          yes | "$SDKMANAGER" \
+            --sdk_root="$ANDROID_HOME" --licenses || true
+
+          "$SDKMANAGER" \
+            --sdk_root="$ANDROID_HOME" \
+            --install \
+            "platform-tools" \
             "platforms;android-35" \
             "build-tools;35.0.0"
 
-      - name: Generate Android Project Structure
+      # 5. Generate project folders
+      - name: Generate Android folders
         run: |
           mkdir -p app/src/main/java/com/tyron/codeassist
           mkdir -p app/src/main/res/values
           mkdir -p app/src/main/res/drawable
           mkdir -p app/src/main/assets
 
-      - name: Configure Gradle Settings
+      # 6. Configure root settings
+      - name: Configure project modules
         run: |
           cat > settings.gradle.kts <<'EOF'
           pluginManagement {
@@ -67,18 +102,17 @@ jobs:
 
           rootProject.name = "CodeAssist"
 
-          include(
-              ":completions",
-              ":project",
-              ":compiler",
-              ":deskptop-test",
-              ":javac",
-              ":project-impl",
-              ":app"
-          )
+          include(":completions")
+          include(":project")
+          include(":compiler")
+          include(":javac")
+          include(":project-impl")
+          include(":deskptop-test")
+          include(":app")
           EOF
 
-      - name: Generate Android Application Module
+      # 7. Generate Android application module
+      - name: Generate Android Gradle configuration
         run: |
           cat > app/build.gradle.kts <<'EOF'
           plugins {
@@ -112,6 +146,7 @@ jobs:
           }
           EOF
 
+      # 8. Generate manifest
       - name: Generate Android Manifest
         run: |
           cat > app/src/main/AndroidManifest.xml <<'EOF'
@@ -124,16 +159,19 @@ jobs:
                   <activity
                       android:name=".MainActivity"
                       android:exported="true">
+
                       <intent-filter>
                           <action android:name="android.intent.action.MAIN"/>
                           <category android:name="android.intent.category.LAUNCHER"/>
                       </intent-filter>
+
                   </activity>
               </application>
           </manifest>
           EOF
 
-      - name: Generate Resources
+      # 9. Generate resources
+      - name: Generate Android resources
         run: |
           cat > app/src/main/res/values/strings.xml <<'EOF'
           <resources>
@@ -153,6 +191,7 @@ jobs:
           </resources>
           EOF
 
+      # 10. Generate launcher activity
       - name: Generate MainActivity
         run: |
           cat > app/src/main/java/com/tyron/codeassist/MainActivity.java <<'EOF'
@@ -175,7 +214,7 @@ jobs:
                   getWindow().setNavigationBarColor(Color.rgb(17,19,24));
 
                   LinearLayout root = new LinearLayout(this);
-                  root.setOrientation(1);
+                  root.setOrientation(LinearLayout.VERTICAL);
                   root.setPadding(20,30,20,20);
                   root.setBackgroundColor(Color.rgb(17,19,24));
 
@@ -186,7 +225,7 @@ jobs:
                   root.addView(title);
 
                   TextView subtitle = new TextView(this);
-                  subtitle.setText("Android Development Environment");
+                  subtitle.setText("Android Code Editor");
                   subtitle.setTextColor(Color.LTGRAY);
                   root.addView(subtitle);
 
@@ -207,9 +246,11 @@ jobs:
                   root.addView(build);
 
                   build.setOnClickListener(v ->
-                      Toast.makeText(this,
-                          "Build engine integration pending",
-                          Toast.LENGTH_SHORT).show()
+                      Toast.makeText(
+                          this,
+                          "Compiler integration pending",
+                          Toast.LENGTH_SHORT
+                      ).show()
                   );
 
                   setContentView(root);
@@ -217,29 +258,35 @@ jobs:
           }
           EOF
 
-      - name: Upgrade Gradle Wrapper
+      # 11. Verify Gradle version
+      - name: Verify Gradle
         run: |
-          chmod +x gradlew
-          ./gradlew wrapper \
-            --gradle-version 8.9 \
-            --distribution-type bin
+          ./gradlew --version
 
-      - name: Build APK
+      # 12. Build
+      - name: Assemble Debug APK
         run: |
           ./gradlew :app:assembleDebug \
             --no-daemon \
             --stacktrace
 
+      # 13. Verify output
       - name: Verify APK
         run: |
           APK="app/build/outputs/apk/debug/app-debug.apk"
-          test -f "$APK"
+
+          if [ ! -f "$APK" ]; then
+            echo "::error::APK was not generated"
+            exit 1
+          fi
+
           ls -lh "$APK"
 
+      # 14. Upload
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: CodeAssist-v3-APK
+          name: CodeAssist-v3-Android
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 30
