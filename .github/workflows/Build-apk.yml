@@ -1,28 +1,26 @@
 
-name: CodeAssist v3 - Android APK
+name: CodeAssist v3 APK Builder
 
 on:
   workflow_dispatch:
   push:
-    branches:
-      - main
-      - master
+    branches: [main, master]
 
 permissions:
   contents: read
 
 concurrency:
-  group: codeassist-apk-${{ github.ref }}
+  group: codeassist-build-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
   build:
-    name: Generate and Build APK
+    name: Build CodeAssist Android APK
     runs-on: ubuntu-latest
     timeout-minutes: 90
 
     steps:
-      - name: Checkout Repository
+      - name: Checkout
         uses: actions/checkout@v4
 
       - name: Setup JDK 17
@@ -31,40 +29,56 @@ jobs:
           distribution: temurin
           java-version: '17'
 
+      # IMPORTANT: v4 no longer requests the removed "tools" package.
       - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
+        uses: android-actions/setup-android@v4
+        with:
+          packages: platform-tools
 
-      - name: Install SDK Packages
+      - name: Install Android SDK Components
         run: |
           yes | sdkmanager --licenses || true
 
           sdkmanager --install \
-            "platform-tools" \
             "platforms;android-35" \
             "build-tools;35.0.0"
 
-      - name: Inspect Repository
-        run: |
-          echo "Repository structure:"
-          find . -maxdepth 2 -type f | sort | head -200
-
-          echo "Gradle modules:"
-          cat settings.gradle.kts
-
-      - name: Generate Android Directories
+      - name: Generate Android Project Structure
         run: |
           mkdir -p app/src/main/java/com/tyron/codeassist
           mkdir -p app/src/main/res/values
           mkdir -p app/src/main/res/drawable
           mkdir -p app/src/main/assets
 
-      - name: Register Android Module
+      - name: Configure Gradle Settings
         run: |
-          if ! grep -q 'include(":app")' settings.gradle.kts; then
-            echo 'include(":app")' >> settings.gradle.kts
-          fi
+          cat > settings.gradle.kts <<'EOF'
+          pluginManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
 
-      - name: Generate Android Gradle File
+          plugins {
+              id("org.gradle.toolchains.foojay-resolver-convention") version "0.5.0"
+          }
+
+          rootProject.name = "CodeAssist"
+
+          include(
+              ":completions",
+              ":project",
+              ":compiler",
+              ":deskptop-test",
+              ":javac",
+              ":project-impl",
+              ":app"
+          )
+          EOF
+
+      - name: Generate Android Application Module
         run: |
           cat > app/build.gradle.kts <<'EOF'
           plugins {
@@ -78,7 +92,7 @@ jobs:
               defaultConfig {
                   applicationId = "com.tyron.codeassist"
                   minSdk = 24
-                  targetSdk = 28
+                  targetSdk = 35
                   versionCode = 3
                   versionName = "3.0"
               }
@@ -103,25 +117,23 @@ jobs:
           cat > app/src/main/AndroidManifest.xml <<'EOF'
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
               <application
-                  android:label="CodeAssist"
+                  android:label="CodeAssist v3"
                   android:theme="@style/AppTheme"
                   android:allowBackup="false">
 
                   <activity
                       android:name=".MainActivity"
                       android:exported="true">
-
                       <intent-filter>
                           <action android:name="android.intent.action.MAIN"/>
                           <category android:name="android.intent.category.LAUNCHER"/>
                       </intent-filter>
-
                   </activity>
               </application>
           </manifest>
           EOF
 
-      - name: Generate Android Resources
+      - name: Generate Resources
         run: |
           cat > app/src/main/res/values/strings.xml <<'EOF'
           <resources>
@@ -149,21 +161,21 @@ jobs:
           import android.app.Activity;
           import android.os.Bundle;
           import android.graphics.Color;
-          import android.view.ViewGroup;
           import android.view.Gravity;
+          import android.view.ViewGroup;
           import android.widget.*;
 
           public class MainActivity extends Activity {
 
               @Override
-              protected void onCreate(Bundle savedInstanceState) {
-                  super.onCreate(savedInstanceState);
+              protected void onCreate(Bundle state) {
+                  super.onCreate(state);
 
                   getWindow().setStatusBarColor(Color.rgb(17,19,24));
                   getWindow().setNavigationBarColor(Color.rgb(17,19,24));
 
                   LinearLayout root = new LinearLayout(this);
-                  root.setOrientation(LinearLayout.VERTICAL);
+                  root.setOrientation(1);
                   root.setPadding(20,30,20,20);
                   root.setBackgroundColor(Color.rgb(17,19,24));
 
@@ -182,29 +194,22 @@ jobs:
                   editor.setGravity(Gravity.TOP);
                   editor.setTextColor(Color.WHITE);
                   editor.setHintTextColor(Color.GRAY);
-                  editor.setHint("// Write your code here");
+                  editor.setHint("// Start coding...");
                   editor.setTextSize(15);
                   editor.setBackgroundColor(Color.rgb(30,33,40));
 
-                  LinearLayout.LayoutParams editorParams =
-                      new LinearLayout.LayoutParams(
-                          ViewGroup.LayoutParams.MATCH_PARENT, 0, 1
-                      );
-
-                  editorParams.topMargin = 20;
-                  editorParams.bottomMargin = 20;
-                  root.addView(editor, editorParams);
+                  root.addView(editor, new LinearLayout.LayoutParams(
+                      ViewGroup.LayoutParams.MATCH_PARENT, 0, 1
+                  ));
 
                   Button build = new Button(this);
                   build.setText("BUILD PROJECT");
                   root.addView(build);
 
                   build.setOnClickListener(v ->
-                      Toast.makeText(
-                          this,
+                      Toast.makeText(this,
                           "Build engine integration pending",
-                          Toast.LENGTH_SHORT
-                      ).show()
+                          Toast.LENGTH_SHORT).show()
                   );
 
                   setContentView(root);
@@ -212,20 +217,29 @@ jobs:
           }
           EOF
 
-      - name: Build Android APK
+      - name: Upgrade Gradle Wrapper
         run: |
           chmod +x gradlew
-          ./gradlew :app:assembleDebug --stacktrace
+          ./gradlew wrapper \
+            --gradle-version 8.9 \
+            --distribution-type bin
+
+      - name: Build APK
+        run: |
+          ./gradlew :app:assembleDebug \
+            --no-daemon \
+            --stacktrace
 
       - name: Verify APK
         run: |
-          find app/build/outputs/apk -type f -name "*.apk"
-          test -f app/build/outputs/apk/debug/app-debug.apk
+          APK="app/build/outputs/apk/debug/app-debug.apk"
+          test -f "$APK"
+          ls -lh "$APK"
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: CodeAssist-v3-debug-apk
+          name: CodeAssist-v3-APK
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 30
