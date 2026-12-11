@@ -12,60 +12,53 @@ permissions:
   contents: read
 
 jobs:
-  build-apk:
+  build:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Checkout complete repository
+      - name: Checkout repository
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
 
-      - name: Setup Java 17
+      - name: Setup Java
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
 
-      - name: Setup Gradle 8.9
+      - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
 
+      # IMPORTANT: v4 instead of v3
       - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
+        uses: android-actions/setup-android@v4
+        with:
+          packages: 'platform-tools'
 
       - name: Accept Android licenses
         run: yes | sdkmanager --licenses
 
-      - name: Install Android SDK packages
+      - name: Install Android packages
         run: |
           sdkmanager --install \
-            "platform-tools" \
             "platforms;android-35" \
             "build-tools;35.0.0"
 
-      - name: Inspect all repository modules
+      - name: Inspect repository
         run: |
-          echo "Repository files:"
           find . -type f \
             ! -path './.git/*' \
             ! -path './.gradle/*' \
             | sort > repository-files.txt
 
-          echo "Gradle modules:"
-          find . \
-            \( -name build.gradle -o -name build.gradle.kts \) \
-            -not -path './.git/*'
-
-      - name: Build original Gradle project
+      - name: Build original project
         continue-on-error: true
         run: |
-          chmod +x ./gradlew
-          ./gradlew build \
-            --no-daemon \
-            -x test \
-            -x check
+          chmod +x gradlew
+          ./gradlew build --no-daemon -x test -x check
 
       - name: Create Android project
         run: |
@@ -80,7 +73,6 @@ jobs:
                   gradlePluginPortal()
               }
           }
-
           dependencyResolutionManagement {
               repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
               repositories {
@@ -88,7 +80,6 @@ jobs:
                   mavenCentral()
               }
           }
-
           rootProject.name = "CodeAssist"
           include ':app'
           EOF
@@ -129,16 +120,13 @@ jobs:
                   android:label="CodeAssist"
                   android:theme="@android:style/Theme.Material.NoActionBar"
                   android:allowBackup="false">
-
                   <activity
                       android:name=".MainActivity"
                       android:exported="true">
-
                       <intent-filter>
                           <action android:name="android.intent.action.MAIN"/>
                           <category android:name="android.intent.category.LAUNCHER"/>
                       </intent-filter>
-
                   </activity>
               </application>
           </manifest>
@@ -168,25 +156,23 @@ jobs:
                   title.setTextSize(28);
                   title.setTextColor(Color.WHITE);
 
-                  TextView description = new TextView(this);
-                  description.setText(
-                      "Repository package\n\n" +
-                      "The original source is included in this APK " +
-                      "as an archive. The desktop JavaFX interface " +
-                      "is not an Android-compatible interface."
+                  TextView info = new TextView(this);
+                  info.setText(
+                      "CodeAssist repository package\n\n" +
+                      "Original source files are included in assets. " +
+                      "The JavaFX desktop interface is not Android compatible."
                   );
-                  description.setTextSize(16);
-                  description.setTextColor(Color.LTGRAY);
+                  info.setTextSize(16);
+                  info.setTextColor(Color.LTGRAY);
 
                   root.addView(title);
-                  root.addView(description);
-
+                  root.addView(info);
                   setContentView(root);
               }
           }
           EOF
 
-      - name: Package complete repository source
+      - name: Package repository source
         run: |
           tar \
             --exclude='./.git' \
@@ -199,16 +185,15 @@ jobs:
           cp repository-files.txt \
             android-apk/app/src/main/assets/repository-files.txt
 
-      - name: Build Android APK
+      - name: Build APK
         working-directory: android-apk
-        run: |
-          gradle assembleDebug --no-daemon
+        run: gradle assembleDebug --no-daemon
 
       - name: Verify APK
         run: |
-          APK="android-apk/app/build/outputs/apk/debug/app-debug.apk"
-          test -f "$APK"
-          ls -lh "$APK"
+          test -f app/build/outputs/apk/debug/app-debug.apk \
+            && ls -lh app/build/outputs/apk/debug/app-debug.apk
+        working-directory: android-apk
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
